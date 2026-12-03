@@ -252,7 +252,9 @@ function importData(txt) {
 }
 
 /* ---------- auth + sinkronisasi ---------- */
-const cloudEnabled = !!(CONFIG.SUPABASE_URL && CONFIG.SUPABASE_ANON_KEY);
+// di dalam iframe/preview (mis. pratinjau Claude) fitur cloud dimatikan: aplikasi berjalan lokal seperti versi artifact
+const EMBEDDED = (() => { try { return window.self !== window.top; } catch (e) { return true; } })();
+const cloudEnabled = !EMBEDDED && !!(CONFIG.SUPABASE_URL && CONFIG.SUPABASE_ANON_KEY);
 let session = null;
 try { session = JSON.parse(localStorage.getItem(AUTH_KEY)); } catch {}
 const getSession = () => session;
@@ -993,8 +995,10 @@ const need = (cond, id, msg) => { if (!cond) { toast(msg); shake($('#' + id, lay
 const PARENT = { tambah: '#/beranda', dompet: '#/beranda', notifikasi: '#/beranda' };
 const A = {};
 A.go = el => { location.hash = el.dataset.to; };
-A.nav = el => { skipDepth = true; location.replace(el.dataset.to); };
-A.back = () => { if (stack.length > 1) history.back(); else location.replace(PARENT[route().name] || '#/lainnya'); };
+// pindah halaman tanpa menambah riwayat; di iframe tersandbox (pratinjau) location.replace tidak berefek, jadi cadangannya mengubah hash langsung
+function replaceHash(h) { try { location.replace(h); } catch (e) {} if (location.hash !== h) location.hash = h; }
+A.nav = el => { skipDepth = true; replaceHash(el.dataset.to); };
+A.back = () => { if (stack.length > 1) history.back(); else replaceHash(PARENT[route().name] || '#/lainnya'); };
 A.closesheet = closeSheet;
 A.tab = el => { ui[el.dataset.k] = el.dataset.v; if (el.dataset.k === 'tx') ui.txLimit = 100; render(); };
 A.txmore = () => { ui.txLimit += 100; render(); };
@@ -1159,7 +1163,30 @@ A.catopen = el => {
     ${rec.length ? `<div class="hd" style="margin-top:4px">Transaksi bulan ini</div><div class="card" style="padding:4px 16px">${rec.map(txRow).join('')}</div>` : ''}
     <button class="btn green" data-a="catsave">Simpan</button><button class="btn ghost" data-a="catdel">Hapus kategori</button>`);
 };
-A.catsave = () => { const name = val('f-name'); if (!need(name, 'f-name', 'Isi nama kategori')) return; S.patch(sheetCtx.id, { name, grp: val('f-grp'), limit: numOf($('#f-amt', layer)) }); closeSheet(); toast('Kategori disimpan'); };
+// Transaksi dan amplop budget mengacu ke "chip" kategori. Saat nama kategori diganti, chip ikut diganti
+// (di transaksi, amplop, dan semua bulan rencana) agar nama di amplop tidak tertinggal.
+const FIXED_CHIPS = ['Tagihan', 'Cicilan', 'Tabungan', 'Piutang', 'Transfer', 'Lainnya'];
+function syncChipToName(c, name) {
+  const old = c.chip, others = S.cats().filter(x => x.id !== c.id);
+  if (!old || old === name || FIXED_CHIPS.includes(old)) return old;      // tidak berubah / chip khusus sistem
+  if (others.some(x => x.chip === old)) return old;                         // chip dipakai bersama kategori lain
+  const nw = others.some(x => x.chip === name) ? name + ' ' : name;       // hindari bentrok dengan chip lain
+  if (nw === old) return old;
+  S.txs().filter(t => t.type === 'out' && t.cat === old).forEach(t => S.patch(t.id, { cat: nw }));
+  S.list('plan').forEach(pl => {
+    if (!(pl.env || []).some(e => (e.match || []).includes(old))) return;
+    const env = pl.env.map(e => (e.match || []).includes(old) ? { ...e, match: [...new Set(e.match.map(m => m === old ? nw : m))] } : e);
+    S.savePlan(pl.mk || String(pl.id).replace(/^plan-/, ''), env, pl.locked);
+  });
+  S.list('chip').filter(k => k.t === 'out' && k.name === old).forEach(k => S.patch(k.id, { name: nw }));
+  return nw;
+}
+A.catsave = () => {
+  const name = val('f-name'); if (!need(name, 'f-name', 'Isi nama kategori')) return;
+  const c = S.get(sheetCtx.id); if (!c) { closeSheet(); return; }
+  const chip = syncChipToName(c, name);
+  S.patch(c.id, { name, grp: val('f-grp'), limit: numOf($('#f-amt', layer)), chip }); closeSheet(); toast('Kategori disimpan');
+};
 A.catdel = () => { const id = sheetCtx.id; ask('Hapus kategori ini? Transaksi lama tetap tersimpan.', () => { S.remove(id); closeSheet(); }); };
 A.grpmanage = () => {
   const cs = S.cats();
@@ -1424,8 +1451,8 @@ function render() {
   const r = route(), def = SCREENS[r.name] || SCREENS.beranda;
   if (location.hash !== lastKey) {
     lastKey = location.hash;
-    if (r.name === 'tambah') { if (!S.wallets().length) { toast('Tambah dompet dulu'); location.replace('#/dompet'); return; }
-      if (r.args[0] !== 'in' && r.args[0] !== 'transfer' && !r.q.edit && !S.cats().length) { toast('Tambah kategori dulu'); location.replace('#/kategori'); return; }
+    if (r.name === 'tambah') { if (!S.wallets().length) { toast('Tambah dompet dulu'); replaceHash('#/dompet'); return; }
+      if (r.args[0] !== 'in' && r.args[0] !== 'transfer' && !r.q.edit && !S.cats().length) { toast('Tambah kategori dulu'); replaceHash('#/kategori'); return; }
       initForm(r); }
     if (r.name === 'bisabeli') ui.bbPick = null;
     if (r.name === 'hutang') ui.debtOpen = undefined;
@@ -1516,7 +1543,8 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 </script>
 <script>
-if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+var embedded = false; try { embedded = window.self !== window.top; } catch (e) { embedded = true; }
+if (!embedded && 'serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
   window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW gagal', e)); });
 }
 </script></body></html>
