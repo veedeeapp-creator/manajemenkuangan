@@ -590,6 +590,14 @@ function shake(el) { if (!el) return; el.classList.remove('shake'); void el.offs
 /* ================= state UI ================= */
 const ui = { tx: 'all', txLimit: 100, hut: 'debt', debtOpen: undefined, kat: 'Harian', tag: 'up', wTab: 'bulan', bbPick: null, planMk: null };
 let form = null, sheetCtx = null, deferredPrompt = null, stack = [location.hash];
+// pembagian alokasi budget (persen); default 50/30/20, data tersimpan yang tidak valid diabaikan
+const SPLIT_DEF = { need: 50, want: 30, save: 20 };
+const splitVals = () => {
+  const s = S.settings().split;
+  const ok = s && ['need', 'want', 'save'].every(k => Number.isFinite(s[k]) && s[k] >= 0 && s[k] <= 100) && s.need + s.want + s.save === 100;
+  return ok ? s : SPLIT_DEF;
+};
+const splitLabel = () => { const s = splitVals(); return s.need + '/' + s.want + '/' + s.save; };
 const nowMk = () => S.mkey(S.today());
 const isBillEnv = e => (e.match || []).length === 1 && e.match[0] === 'Tagihan';
 const matchPick = (id, sel = []) => `<div class="chips" id="${id}" style="margin-bottom:0">${[...new Set([...S.chips(), 'Cicilan', 'Tabungan', ...sel])].map(c => `<button type="button" class="chip ${sel.includes(c) ? 'on' : ''}" data-a="mtog" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div>`;
@@ -753,7 +761,7 @@ SCREENS.tambah = { nav: null, html() {
   ${frow('Tanggal', dFull(f.date), `<input type="date" id="f-date" data-bind="date" value="${f.date}">`).replace('<b>', '<b id="f-date-l">')}
   <label class="frow"><span>Catatan</span><input class="in" id="f-note" data-bind="note" maxlength="80" placeholder="Opsional" value="${esc(f.note)}"></label>
   ${m === 'out' ? `<button class="tog" data-a="ftoggle" data-k="deduct"><div class="grow"><b id="dl">${esc(di.label)}</b><span id="ds">${esc(di.sub)}</span></div><span class="sw ${f.deduct ? 'on' : ''}"></span></button>` : ''}
-  ${m === 'in' ? `<button class="tog" data-a="ftoggle" data-k="alloc"><div class="grow"><b>Alokasikan otomatis ke budget</b><span>Pakai pola 50/30/20 dari Rencana Budget</span></div><span class="sw ${f.alloc ? 'on' : ''}"></span></button>` : ''}
+  ${m === 'in' ? `<button class="tog" data-a="ftoggle" data-k="alloc"><div class="grow"><b>Alokasikan otomatis ke budget</b><span>Pakai pola ${splitLabel()} dari Rencana Budget</span></div><span class="sw ${f.alloc ? 'on' : ''}"></span></button>` : ''}
   </div><div class="foot"><button class="btn ${m === 'out' ? 'red' : m === 'in' ? 'green' : ''}" data-a="fsave">${m === 'out' ? 'Simpan Pengeluaran' : m === 'in' ? 'Simpan Pemasukan' : 'Simpan Transfer'}</button></div>`;
 } };
 
@@ -786,7 +794,7 @@ SCREENS.hutang = { nav: 'lainnya', html() {
 /* ---------- Rencana Budget ---------- */
 SCREENS.anggaran = { nav: 'anggaran', html() {
   const mk = ui.planMk || nowMk(), pl = S.plan(mk), inc = pl.income, un = S.unallocated(pl);
-  const b = [['Kebutuhan', 50, 'blue'], ['Keinginan', 30, 'amber'], ['Tabungan & hutang', 20, 'green']];
+  const sp = splitVals(), b = [['Kebutuhan', sp.need, 'blue'], ['Keinginan', sp.want, 'amber'], ['Tabungan & hutang', sp.save, 'green']];
   const goal = (S.goals().find(g => g.main) || S.goals()[0]);
   const note = (() => { const ds = S.debts('debt').filter(d => d.inst > 0 && d.total > d.paid).map(d => d.name); const parts = []; if (ds.length) parts.push('Cicilan ' + ds.join(' & ')); if (goal) parts.push('target ' + goal.name.toLowerCase()); return parts.join(' + ') || 'Cicilan & tabungan'; })();
   const env = e => {
@@ -802,7 +810,7 @@ SCREENS.anggaran = { nav: 'anggaran', html() {
     return `<button class="lc" data-a="envedit" data-id="${e.id}"><div class="top"><b>${esc(e.name)}</b><span>${fmt(u).replace(/^/, 'Rp ')} / ${fmt(e.budget)}</span></div>${barH(pct, pct > 100 ? 'red' : e.color)}${cap}</button>`;
   };
   return `${hdr('Rencana Budget', { back: false, right: `<button class="pill" data-a="planmonth">${mkLabel(mk)}</button>` })}
-  <div class="scroll"><div class="card"><div class="sub">Pemasukan bulan ini</div><div class="num" style="font-size:25px;margin:4px 0">${rp(inc)}</div>
+  <div class="scroll"><div class="card"><div class="row sp"><div class="sub">Pemasukan bulan ini</div><button data-a="splitedit" style="font-size:12px;color:var(--green);font-weight:700;padding:6px 0 6px 12px">Ubah pembagian</button></div><div class="num" style="font-size:25px;margin:4px 0">${rp(inc)}</div>
     <div class="stack">${b.map(([, p, c]) => `<i class="c-${c}" style="width:${p}%"></i>`).join('')}</div>
     ${b.map(([n, p]) => `<div class="kv"><span>${n} ${p}%</span><b>${rp(inc * p / 100)}</b></div>`).join('')}
     <div style="margin-top:8px;font-size:12px;font-weight:700" class="${un === 0 ? 'pos' : un > 0 ? 'warn' : 'neg'}">${un < 0 ? 'Melebihi pemasukan: ' + rp(-un) : 'Belum dialokasikan: ' + rp(un)}</div></div>
@@ -1092,6 +1100,28 @@ A.planmonth = () => {
   openSheet('Pilih bulan', ms.map(m => `<button class="lc" style="${m === planMk() ? 'outline:2px solid var(--green)' : ''}" data-a="setplanmk" data-v="${m}"><b>${ML[+m.slice(5) - 1]} ${m.slice(0, 4)}</b></button>`).join(''));
 };
 A.setplanmk = el => { ui.planMk = el.dataset.v; closeSheet(); render(); };
+// ubah persentase alokasi
+const splitRead = () => { const g = id => Number(($('#' + id, layer)?.value || '').replace(/\D/g, '')) || 0; return { need: g('p-need'), want: g('p-want'), save: g('p-save') }; };
+function splitHint() {
+  const el = $('#p-total', layer); if (!el) return;
+  const v = splitRead(), t = v.need + v.want + v.save;
+  el.className = 'kv ' + (t === 100 ? 'pos' : t < 100 ? 'warn' : 'neg');
+  el.innerHTML = `<span>Total</span><b>${t}%${t < 100 ? ' · kurang ' + (100 - t) + '%' : t > 100 ? ' · lebih ' + (t - 100) + '%' : ''}</b>`;
+}
+A.splitedit = () => {
+  const s = splitVals(), inp = (id, v) => `<input id="${id}" data-pct inputmode="numeric" maxlength="3" autocomplete="off" value="${v}">`;
+  openSheet('Pembagian alokasi', `<div class="sub" style="margin:-8px 0 14px;line-height:1.45">Atur persentase pemasukan untuk tiap kelompok. Totalnya harus 100%.</div>
+    ${field('Kebutuhan (%)', inp('p-need', s.need))}${field('Keinginan (%)', inp('p-want', s.want))}${field('Tabungan & hutang (%)', inp('p-save', s.save))}
+    <div id="p-total" class="kv" style="font-size:13px;margin:2px 2px 14px"></div>
+    <button class="btn green" data-a="splitsave">Simpan</button><button class="btn ghost" data-a="splitreset" style="color:var(--mut)">Kembalikan ke 50/30/20</button>`);
+  splitHint();
+};
+A.splitsave = () => {
+  const v = splitRead(), t = v.need + v.want + v.save;
+  if (!need(t === 100, 'p-total', 'Total harus 100% (sekarang ' + t + '%)')) return;
+  S.setSettings({ split: v }); closeSheet(); toast('Pembagian alokasi disimpan');
+};
+A.splitreset = () => { $('#p-need', layer).value = SPLIT_DEF.need; $('#p-want', layer).value = SPLIT_DEF.want; $('#p-save', layer).value = SPLIT_DEF.save; splitHint(); };
 A.plansave = () => { const p = S.plan(planMk()); S.savePlan(planMk(), p.env, true); toast('Rencana ' + mkLabel(planMk()) + ' tersimpan'); };
 A.envedit = el => {
   const e = S.plan(planMk()).env.find(x => x.id === el.dataset.id); if (!e) return; sheetCtx = { id: e.id };
@@ -1424,6 +1454,7 @@ const refreshHint = () => { if (form?.mode === 'out' && $('#dl')) { const di = d
 document.addEventListener('input', e => {
   const el = e.target;
   if (el.matches('[data-money]')) { const n = numOf(el); el.value = mv(n); if (el.dataset.bind === 'amount' && form) { form.amount = n; refreshHint(); } }
+  else if (el.matches('[data-pct]')) { el.value = el.value.replace(/\D/g, '').slice(0, 3); splitHint(); }
   else if (el.dataset.bind === 'note' && form) form.note = el.value;
 });
 document.addEventListener('change', e => {
